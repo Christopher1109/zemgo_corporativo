@@ -53,7 +53,12 @@ export function ReportPanel({ reportCode }: { reportCode: string }) {
     if (spec.filters.some(f => f.type === "window")) init.window_days = 30;
     // Por defecto: cargar los últimos 30 días en reportes con date_range,
     // excepto "cartera" (queremos toda la cartera vigente desde el inicio).
-    if (reportCode !== "cartera" && spec.filters.some(f => f.type === "date_range")) {
+    if (spec.filters.some(f => f.type === "month")) {
+      // Reportes con selector de mes: por defecto el mes en curso.
+      const m = monthOptions(1)[0];
+      init.date_from = m.from;
+      init.date_to = m.to;
+    } else if (reportCode !== "cartera" && spec.filters.some(f => f.type === "date_range")) {
       const to = new Date();
       const from = new Date();
       from.setDate(from.getDate() - 30);
@@ -161,6 +166,26 @@ export function ReportPanel({ reportCode }: { reportCode: string }) {
             <Input type="date" value={filters.date_from ?? ""} onChange={(e) => set("date_from", e.target.value)} />
             <Input type="date" value={filters.date_to ?? ""} onChange={(e) => set("date_to", e.target.value)} />
           </div>
+        </div>
+      );
+    }
+    if (f.type === "month") {
+      // Atajo: elegir un mes llena el rango de fechas (se puede ajustar a mano después).
+      const months = monthOptions(12);
+      const current = months.find((m) => m.from === filters.date_from && m.to === filters.date_to)?.value ?? "custom";
+      return (
+        <div key={f.key} className="space-y-1.5">
+          <Label>{f.label}</Label>
+          <Select value={current} onValueChange={(v) => {
+            const m = months.find((x) => x.value === v);
+            if (m) setFilters((p) => ({ ...p, date_from: m.from, date_to: m.to }));
+          }}>
+            <SelectTrigger><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="custom">Rango personalizado</SelectItem>
+              {months.map((m) => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
         </div>
       );
     }
@@ -284,6 +309,17 @@ export function ReportPanel({ reportCode }: { reportCode: string }) {
         )}
       </Card>
 
+      {showPreview && spec.supports_preview && reportCode === "nuevos-registros" && (previewQ.data?.kpis?.length ?? 0) > 0 && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {previewQ.data!.kpis!.slice(0, 4).map((k: any) => (
+            <Card key={k.label} className="p-3">
+              <div className="text-xs text-muted-foreground">{k.label}</div>
+              <div className="text-lg font-semibold">{k.value}</div>
+            </Card>
+          ))}
+        </div>
+      )}
+
       {showPreview && spec.supports_preview && (
         <Card>
           <div className="px-3 py-2 border-b bg-muted/30 text-xs text-muted-foreground">
@@ -342,6 +378,25 @@ export function ReportPanel({ reportCode }: { reportCode: string }) {
       )}
     </div>
   );
+}
+
+const MONTHS_ES = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
+function monthOptions(n: number) {
+  const out: { value: string; label: string; from: string; to: string }[] = [];
+  const now = new Date();
+  for (let i = 0; i < n; i++) {
+    const y = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const yy = y.getFullYear(); const mm = y.getMonth();
+    const last = new Date(yy, mm + 1, 0).getDate();
+    const pad = (x: number) => String(x).padStart(2, "0");
+    out.push({
+      value: `${yy}-${pad(mm + 1)}`,
+      label: `${MONTHS_ES[mm]} ${yy}`,
+      from: `${yy}-${pad(mm + 1)}-01`,
+      to: `${yy}-${pad(mm + 1)}-${pad(last)}`,
+    });
+  }
+  return out;
 }
 
 function formatCell(value: any, format?: string): string {

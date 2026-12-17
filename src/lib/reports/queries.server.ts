@@ -313,6 +313,153 @@ export async function queryEmisiones(supabase: SupabaseClient, filters: ReportFi
   return { rows };
 }
 
+// ── Nuevos registros ──────────────────────────────────────────────
+// Un renglón por cliente inscrito en el programa dentro del periodo (fecha de
+// inscripción al programa), con quién lo registró, por qué medio y si ya pagó.
+const MX_TZ = "America/Monterrey";
+const MX_OFFSET = "-06:00"; // México ya no usa horario de verano
+
+function mxDate(ts: string) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: MX_TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ts));
+}
+function mxTime(ts: string) {
+  return new Intl.DateTimeFormat("es-MX", { timeZone: MX_TZ, hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(ts));
+}
+function chunk<T>(arr: T[], n = 150): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n));
+  return out;
+}
+
+function channelOf(c: any): string {
+  const m = c.metadata ?? {};
+  const origen = String(m.origen ?? "");
+  const source = String(m.source ?? "");
+  if (origen.startsWith("formulario_web")) return "Formulario web";
+  if (source.startsWith("actualizacion_mensual")) return "Actualización mensual de empresa";
+  if (source) return `Importación (${source})`;
+  if (c.created_by) return "Alta manual en el sistema";
+  return "Portal / autoregistro";
+}
+
+export async function queryNuevosRegistros(supabase: SupabaseClient, filters: ReportFilters): Promise<ReportResult> {
+  const programId = programOf(filters);
+  const from = dateOrNull(filters.date_from); const to = dateOrNull(filters.date_to);
+
+  let q = supabase.from("client_programs").select(`
+      client_id, enrolled_at, created_at, status,
+      clients!inner(id, first_name, last_name, curp, phone, email, created_at, created_by, metadata, company_id,
+        sales_reps(full_name), companies!clients_company_id_fkey(legal_name, group_type))
+    `).eq("program_id", programId).order("enrolled_at", { ascending: false }).limit(10000);
+  if (from) q = q.gte("enrolled_at", `${from}T00:00:00${MX_OFFSET}`);
+  if (to) q = q.lte("enrolled_at", `${to}T23:59:59${MX_OFFSET}`);
+  const { data: enr, error } = await q;
+  if (error) throw error;
+
+  // Los contactos de grupo (encargados de torneo) no son asegurados.
+  const list = ((enr ?? []) as any[]).filter((e) => e.clients && e.clients.metadata?.role !== "group_contact");
+  const clientIds = Array.from(new Set(list.map((e) => e.client_id)));
+
+  // Certificados del programa con sus pagos.
+  const polByClient = new Map<string, any[]>();
+  for (const ids of chunk(clientIds)) {
+    const { data: pols, error: pErr } = await supabase.from("policies")
+      .select("id, client_id, folio, premium, status, created_at, company_id, payments(status, paid_at, amount, paid_amount)")
+      .eq("program_id", programId).in("client_id", ids);
+    if (pErr) throw pErr;
+    for (const p of (pols ?? []) as any[]) {
+      const arr = polByClient.get(p.client_id) ?? [];
+      arr.push(p); polByClient.set(p.client_id, arr);
+    }
+  }
+
+  // Pagos hechos por la empresa / torneo (cobro grupal o mensualidad).
+  const companyIds = Array.from(new Set(list.map((e) => e.clients.company_id).filter(Boolean))) as string[];
+  const companyPaidAt = new Map<string, string>();
+  for (const ids of chunk(companyIds)) {
+    const [{ data: cp }, { data: cc }] = await Promise.all([
+      supabase.from("payments").select("company_id, paid_at").in("company_id", ids).is("policy_id", null).eq("status", "paid"),
+      (supabase.from as any)("company_charges").select("company_id, paid_at").in("company_id", ids).eq("program_id", programId).eq("status", "paid"),
+    ]);
+    for (const r of [...((cp ?? []) as any[]), ...((cc ?? []) as any[])]) {
+      const cur = companyPaidAt.get(r.company_id);
+      if (!cur || (r.paid_at && r.paid_at < cur)) companyPaidAt.set(r.company_id, r.paid_at ?? cur ?? "");
+    }
+  }
+
+  // Nombres del personal que dio de alta.
+  const staffIds = Array.from(new Set(list.map((e) => e.clients.created_by).filter(Boolean))) as string[];
+  const staffName = new Map<string, string>();
+  if (staffIds.length > 0) {
+    const { data: profs } = await supabase.from("profiles").select("id, full_name").in("id", staffIds);
+    (profs ?? []).forEach((p: any) => staffName.set(p.id, p.full_name ?? "Usuario"));
+  }
+
+  let rows = list.map((e) => {
+    const c = e.clients;
+    const regTs: string = e.enrolled_at ?? e.created_at ?? c.created_at;
+    const pols = (polByClient.get(c.id) ?? []).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+    const pays = pols.flatMap((p) => p.payments ?? []).filter((x: any) => x.status === "paid")
+      .sort((a: any, b: any) => String(a.paid_at ?? "").localeCompare(String(b.paid_at ?? "")));
+    const firstPay = pays[0];
+    const companyPay = c.company_id ? companyPaidAt.get(c.company_id) : undefined;
+    const paid = !!firstPay || companyPay !== undefined;
+    const paidDate = firstPay?.paid_at ?? companyPay ?? null;
+
+    const channel = channelOf(c);
+    const registeredBy = c.created_by
+      ? staffName.get(c.created_by) ?? "Usuario del sistema"
+      : channel === "Formulario web" ? (c.sales_reps?.full_name ? `Formulario web (${c.sales_reps.full_name})` : "El cliente (formulario web)")
+      : channel.startsWith("Importación") ? "Importación de archivo"
+      : "El cliente (portal)";
+
+    const group = c.companies?.legal_name ? `${c.companies.group_type ? "Torneo" : "Empresa"}: ${c.companies.legal_name}` : "Individual";
+    const pol = pols[pols.length - 1];
+
+    return {
+      id: `${c.id}-${regTs}`,
+      registered_at: regTs,
+      registered_date: mxDate(regTs),
+      registered_time: mxTime(regTs),
+      client_name: `${c.first_name ?? ""} ${c.last_name ?? ""}`.trim(),
+      curp: c.curp ?? "",
+      phone: c.phone ?? "",
+      email: c.email ?? "",
+      group_name: group,
+      registered_by: registeredBy,
+      channel,
+      sales_rep: c.sales_reps?.full_name ?? "",
+      folio: pol?.folio ?? "",
+      premium: pol?.premium != null ? Number(pol.premium) : null,
+      paid,
+      paid_label: !paid ? "No" : firstPay ? "Sí" : "Sí (pagó la empresa/torneo)",
+      paid_date: paidDate ? mxDate(paidDate) : "",
+      paid_amount: pays.reduce((s: number, x: any) => s + Number(x.paid_amount ?? x.amount ?? 0), 0) || null,
+    };
+  });
+
+  if (filters.paid === "yes") rows = rows.filter((r) => r.paid);
+  if (filters.paid === "no") rows = rows.filter((r) => !r.paid);
+  rows.sort((a, b) => b.registered_at.localeCompare(a.registered_at));
+
+  const paidN = rows.filter((r) => r.paid).length;
+  const collected = rows.reduce((s, r) => s + Number(r.paid_amount ?? 0), 0);
+  const byWho = new Map<string, number>();
+  rows.forEach((r) => byWho.set(r.registered_by, (byWho.get(r.registered_by) ?? 0) + 1));
+  const top = Array.from(byWho.entries()).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k}: ${v}`).join(" · ");
+
+  return {
+    rows,
+    kpis: [
+      { label: "Nuevos registros", value: String(rows.length) },
+      { label: "Pagaron", value: String(paidN) },
+      { label: "Sin pago", value: String(rows.length - paidN) },
+      { label: "Monto cobrado", value: collected.toLocaleString("es-MX", { style: "currency", currency: "MXN", maximumFractionDigits: 0 }) },
+      ...(top ? [{ label: "Quién registró más", value: top }] : []),
+    ],
+  };
+}
+
 export type ReportQueryFn = (s: SupabaseClient, f: ReportFilters) => Promise<ReportResult>;
 export const REPORT_QUERIES: Record<string, ReportQueryFn> = {
   cartera: queryCartera,
@@ -322,4 +469,5 @@ export const REPORT_QUERIES: Record<string, ReportQueryFn> = {
   ventas: queryVentas,
   actividad: queryActividad,
   emisiones: queryEmisiones,
+  "nuevos-registros": queryNuevosRegistros,
 };

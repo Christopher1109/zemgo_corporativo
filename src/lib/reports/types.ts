@@ -12,7 +12,7 @@ export type ColumnSpec = {
 export type FilterSpec = {
   key: string;
   label: string;
-  type: "program" | "date_range" | "select" | "text" | "multi_select" | "window";
+  type: "program" | "date_range" | "select" | "text" | "multi_select" | "window" | "month";
   options?: { value: string; label: string }[];
 };
 
@@ -227,6 +227,43 @@ export const REPORT_SPECS: Record<string, ReportSpec> = {
       { key: "total_sum_insured", label: "Suma asegurada", format: "money", align: "right", width: 18 },
     ],
     totals: ["issued", "renewals", "new_clients", "total_premium", "total_sum_insured"],
+    implemented: true,
+    supports_preview: true,
+  },
+  "nuevos-registros": {
+    code: "nuevos-registros",
+    name: "Nuevos registros",
+    description: "Clientes que se registraron en el programa en el periodo: quién los registró, cuándo y si ya pagaron.",
+    filters: [
+      { key: "program_id", label: "Programa", type: "program" },
+      { key: "month", label: "Mes", type: "month" },
+      { key: "date_range", label: "Rango (fecha de registro)", type: "date_range" },
+      { key: "paid", label: "¿Pagó?", type: "select",
+        options: [
+          { value: "all", label: "Todos" },
+          { value: "yes", label: "Sí pagaron" },
+          { value: "no", label: "No han pagado" },
+        ] },
+    ],
+    columns: [
+      { key: "registered_date", label: "Fecha de registro", width: 12 },
+      { key: "registered_time", label: "Hora", width: 7 },
+      { key: "client_name", label: "Cliente", width: 26 },
+      { key: "curp", label: "CURP", width: 20 },
+      { key: "phone", label: "Teléfono", width: 13 },
+      { key: "email", label: "Email", width: 24 },
+      { key: "group_name", label: "Empresa / torneo", width: 22 },
+      { key: "registered_by", label: "Registrado por", width: 22 },
+      { key: "channel", label: "Medio de registro", width: 20 },
+      { key: "sales_rep", label: "Vendedor", width: 20 },
+      { key: "folio", label: "Folio", width: 16 },
+      { key: "premium", label: "Precio", format: "money", align: "right", width: 12 },
+      { key: "paid_label", label: "¿Pagó?", width: 14 },
+      { key: "paid_date", label: "Fecha de pago", width: 12 },
+      { key: "paid_amount", label: "Monto pagado", format: "money", align: "right", width: 12 },
+    ],
+    totals: ["premium", "paid_amount"],
+    has_kpis: true,
     implemented: true,
     supports_preview: true,
   },

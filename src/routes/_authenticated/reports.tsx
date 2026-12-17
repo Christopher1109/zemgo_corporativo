@@ -1,13 +1,13 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { z } from "zod";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { BarChart3, Users, CreditCard, AlertTriangle, RefreshCw, TrendingUp, Activity, Map as MapIcon, FilePlus2, FolderOpen, ShieldCheck } from "lucide-react";
+import { BarChart3, Users, CreditCard, AlertTriangle, RefreshCw, TrendingUp, Activity, Map as MapIcon, FilePlus2, FolderOpen, ShieldCheck, UserPlus } from "lucide-react";
 import { ReportPanel } from "@/components/reports/ReportPanel";
 import { GeoReport } from "@/components/reports/GeoReport";
 import { InternalPortfolioReport, InsurerReport } from "@/components/reports/PortfolioReports";
 
 const tabSchema = z.object({
-  tab: z.enum(["cartera", "emisiones", "cobranza", "siniestralidad", "renovaciones", "ventas", "actividad", "geo", "cartera-interna", "aseguradora"]).optional(),
+  tab: z.enum(["cartera", "nuevos-registros", "emisiones", "cobranza", "siniestralidad", "renovaciones", "ventas", "actividad", "geo", "cartera-interna", "aseguradora"]).optional(),
 });
 
 export const Route = createFileRoute("/_authenticated/reports")({
@@ -18,6 +18,7 @@ export const Route = createFileRoute("/_authenticated/reports")({
 
 const TABS = [
   { value: "cartera", label: "Cartera", icon: Users },
+  { value: "nuevos-registros", label: "Nuevos registros", icon: UserPlus },
   { value: "emisiones", label: "Emisiones", icon: FilePlus2 },
   { value: "cobranza", label: "Cobranza", icon: CreditCard },
   { value: "siniestralidad", label: "Siniestralidad", icon: AlertTriangle },
